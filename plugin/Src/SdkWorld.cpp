@@ -217,6 +217,7 @@ void SdkWorld::OnSceneCleared() {
     // The scene owns the copies the stand-in carries and frees them with the stand-in (the slots
     // were reset above, keeping only what the partner holds: asked for again in the next mission).
     m_HeldItem.clear();
+    m_ShotSounding = nullptr;
     m_Doors.clear();
     m_DoorsFound = false;
     m_DoorsSearchAt = 0.0;
@@ -1124,6 +1125,7 @@ void SdkWorld::UpdatePoses() {
     void* s_Source = nullptr;
     void* s_Target = nullptr;
 
+    UpdatePartnerShot();
     UpdateStandInItem();
     FlushNpcPins();
     UpdateScriptSync();
@@ -3130,6 +3132,155 @@ void SdkWorld::UpdateRestart(bool p_Playing) {
 
     if (m_Trace)
         m_Trace(std::string("restart: for the partner") + (GamePause::CanRestart() ? "" : " (RestartLevel not found)"));
+}
+
+namespace {
+    // A gun's shot sound, as the game starts it after FireProjectiles has made the projectiles
+    // (IFirearm's post-shot step calls it): (weapon, bullet, may start sound). It plays the gun's
+    // own sound (silenced or not, as the shooter's NPC version) through its audio setup, and makes
+    // no projectile, no damage and no noise for the AI. mov rax,rsp; push rbx; push rsi; push rdi;
+    // sub rsp,..; mov [rax+10h],rbp; mov rbx,rcx; mov rcx,[rcx+<owner>]; movzx ebp,r8b; mov
+    // [rax+18h],r12; mov esi,edx (3.300.0: +0x709290).
+    constexpr const char* c_ShotSound = "48 8B C4 53 56 57 48 81 EC ?? ?? 00 00 48 89 68 10 48 8B D9 48 8B 89 ?? ?? 00 00 41 0F B6 E8 4C 89 60 18 8B F2";
+    // Further in, unchecked: mov rax,[rbx+<ammo properties>]; ... mov r15d,[rax+20h]. Null on a gun
+    // the game never readied, so it is checked here first.
+    constexpr size_t c_ShotSoundAmmoAt = 0x68;
+    // And its end, when the trigger is let go: push rbx; sub rsp,20h; cmp byte ptr [rcx+<sounding>],0;
+    // mov rbx,rcx; je <nothing to stop>; mov rax,[rcx]; ... call [rax+28h]; mov rdi,[rbx+<audio>]
+    // (+0x70a0d0).
+    constexpr const char* c_ShotSoundStop = "40 53 48 83 EC 20 80 B9 ?? ?? 00 00 00 48 8B D9 0F 84 ?? ?? ?? ?? 48 8B 01 48 8D 54 24 30 48 89 7C 24 38 FF 50 28 48 8B BB";
+
+    using ShotSoundFn = void (*)(void* p_Weapon, int32_t p_Bullet, bool p_MayStartSound);
+    using ShotStopFn = void (*)(void* p_Weapon);
+
+    struct ShotSoundFns {
+        bool looked = false;
+        ShotSoundFn start = nullptr;
+        ShotStopFn stop = nullptr;
+        uint32_t ammoOffset = 0;
+        uint32_t soundingOffset = 0;
+    };
+
+    // Found once, the first time a shot comes in. Both or neither.
+    const ShotSoundFns& ShotSound() {
+        static ShotSoundFns s_Fns;
+
+        if (s_Fns.looked)
+            return s_Fns;
+
+        s_Fns.looked = true;
+        const auto s_Start = CrashGuards::FindAll(c_ShotSound);
+        const auto s_Stop = CrashGuards::FindAll(c_ShotSoundStop);
+
+        if (s_Start.size() != 1 || s_Stop.size() != 1) {
+            Logger::Warn("[HitmanCoop] The partner's shots stay silent: the game's shot sound was found {} and {} times.", s_Start.size(), s_Stop.size());
+            return s_Fns;
+        }
+
+        const auto* s_Ammo = reinterpret_cast<const uint8_t*>(s_Start[0] + c_ShotSoundAmmoAt);
+
+        // mov rax,[rbx+disp32]
+        if (s_Ammo[0] != 0x48 || s_Ammo[1] != 0x8B || s_Ammo[2] != 0x83) {
+            Logger::Warn("[HitmanCoop] The partner's shots stay silent: the game's shot sound isn't laid out as expected.");
+            return s_Fns;
+        }
+
+        std::memcpy(&s_Fns.ammoOffset, s_Ammo + 3, 4);
+        std::memcpy(&s_Fns.soundingOffset, reinterpret_cast<const uint8_t*>(s_Stop[0]) + 8, 4);
+
+        if (s_Fns.ammoOffset == 0 || s_Fns.ammoOffset > 0x2000 || s_Fns.soundingOffset == 0 || s_Fns.soundingOffset > 0x2000)
+            return s_Fns;
+
+        s_Fns.start = reinterpret_cast<ShotSoundFn>(s_Start[0]);
+        s_Fns.stop = reinterpret_cast<ShotStopFn>(s_Stop[0]);
+        return s_Fns;
+    }
+
+    bool StartShotRaw(ShotSoundFn p_Fn, void* p_Weapon) noexcept {
+        __try {
+            p_Fn(p_Weapon, 1, true);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool StopShotRaw(ShotStopFn p_Fn, void* p_Weapon) noexcept {
+        __try {
+            p_Fn(p_Weapon);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+}
+
+void SdkWorld::PlayPartnerShot(bool p_Sound) {
+    // Not a shot the game let start a sound (a silent dry fire), or no stand-in to hear it from.
+    if (!p_Sound || m_PartnerShotsOff || !m_InScene || !m_PartnerActor || m_PartnerHidden || !m_HandSlot.item)
+        return;
+
+    auto* s_Weapon = m_HandSlot.item.m_entityRef.QueryInterface<ZHM5ItemWeapon>();
+
+    // A copy of their gun isn't in its hand yet (a frame mid-draw, or its resource still loading).
+    if (!s_Weapon)
+        return;
+
+    const auto& s_Fns = ShotSound();
+
+    if (!s_Fns.start)
+        return;
+
+    auto* s_Raw = reinterpret_cast<uint8_t*>(s_Weapon);
+    void* s_Ammo = nullptr;
+    std::memcpy(&s_Ammo, s_Raw + s_Fns.ammoOffset, sizeof(s_Ammo));
+
+    if (!s_Ammo)
+        return;
+
+    const BlackBox::Guarded s_Guard("sounding the partner's shot on the stand-in's gun");
+
+    // A new trigger pull on a gun still sounding the last one: that one ends first, or the game
+    // takes the new shot for the same burst and stays quiet. Shots in quick succession (automatic
+    // fire) go on as one.
+    if (s_Raw[s_Fns.soundingOffset] != 0 && m_Now - m_LastPartnerShotAt > 0.15)
+        StopShotRaw(s_Fns.stop, s_Weapon);
+
+    if (!StartShotRaw(s_Fns.start, s_Weapon)) {
+        m_PartnerShotsOff = true;
+        m_ShotSounding = nullptr;
+        CoopLog::Fmt(coop::LogLevel::Warn, "shot", "the game faulted sounding the partner's shot on %s: their shots stay silent until the game restarts",
+            m_HandSlot.shown.c_str());
+        return;
+    }
+
+    m_ShotSounding = s_Weapon;
+    m_LastPartnerShotAt = m_Now;
+    BlackBox::Note("shot", "partner fired: sounded on the stand-in's %s", m_HandSlot.shown.c_str());
+}
+
+void SdkWorld::UpdatePartnerShot() {
+    // The trigger let go: no shot for a moment.
+    if (m_ShotSounding && m_Now - m_LastPartnerShotAt > 0.3)
+        StopPartnerShot();
+}
+
+void SdkWorld::StopPartnerShot() {
+    void* s_Was = m_ShotSounding;
+    m_ShotSounding = nullptr;
+
+    // Only the gun still in the stand-in's hand: another one went with the scene or the item.
+    if (!s_Was || !m_HandSlot.item || m_HandSlot.item.m_entityRef.QueryInterface<ZHM5ItemWeapon>() != s_Was)
+        return;
+
+    const auto& s_Fns = ShotSound();
+
+    if (s_Fns.stop && static_cast<uint8_t*>(s_Was)[s_Fns.soundingOffset] != 0) {
+        const BlackBox::Guarded s_Guard("ending the partner's shot sound on the stand-in's gun");
+        StopShotRaw(s_Fns.stop, s_Was);
+    }
 }
 
 void SdkWorld::SetNpcPuppet(uint64_t p_Id, bool p_Puppet) {
@@ -5234,6 +5385,10 @@ int SdkWorld::ForgetStandInItem(const ZEntityRef& p_Item) {
 }
 
 void SdkWorld::DropStandInItem(StandInSlot& p_Slot) {
+    // Its shot sound stopped while the gun is still there.
+    if (&p_Slot == &m_HandSlot)
+        StopPartnerShot();
+
     if (p_Slot.item && m_PartnerActor) {
         m_PartnerActor->ReleaseItem(p_Slot.item, false);
         const int s_Forgotten = ForgetStandInItem(p_Slot.item.m_entityRef);

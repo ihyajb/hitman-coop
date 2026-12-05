@@ -2582,8 +2582,15 @@ DEFINE_PLUGIN_DETOUR(HitmanCoop, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bo
     if (th) {
         const auto s_Local = SDK()->GetLocalPlayer();
 
-        if (s_Local && th->m_pOwner == s_Local.m_entityRef)
+        if (s_Local && th->m_pOwner == s_Local.m_entityRef) {
             m_World.OnOwnShot();
+
+            // The partner hears it from the stand-in's gun.
+            std::lock_guard s_Lock(m_SessionMutex);
+
+            if (m_Session)
+                m_Session->OnLocalShot(p_MayStartSound);
+        }
     }
 
     return HookResult<bool>(HookAction::Continue());

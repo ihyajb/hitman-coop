@@ -17,7 +17,8 @@ namespace coop {
 // 16: NPC poses carry only the bones that changed (MsgNpcPose); item and body rest places.
 // 19: 0.15.0 (Steam addresses, NPC ownership ranges, deaths told by the game that killed): 0.14.0 can't
 //     join it (it would share NPCs by other rules), and updates itself.
-constexpr uint32_t kProtocolVersion = 19;
+// 20: the sender's 47 fired (MsgShot), for the receiver to hear the shot from the stand-in's gun.
+constexpr uint32_t kProtocolVersion = 20;
 
 constexpr uint16_t kDefaultPort = 47047;
 constexpr size_t kMaxPacketSize = 1200;
@@ -59,6 +60,7 @@ enum class MsgType : uint8_t {
     PlayerState,
     NpcCheck,
     NpcClaim,
+    Shot,
     Count,
 };
 
@@ -376,6 +378,15 @@ struct MsgRestart {
 
     void Write(ByteWriter& w) const { w.Str(scene); }
     bool Read(ByteReader& r) { return r.Str(scene, 256); }
+};
+
+// The sender's 47 fired the gun in their hand (one trigger pull: every projectile of it). sound:
+// the game let that shot start the gun's sound. Unreliable: a late shot is worth nothing.
+struct MsgShot {
+    uint8_t sound = 1;
+
+    void Write(ByteWriter& w) const { w.U8(sound); }
+    bool Read(ByteReader& r) { return r.U8(sound) && sound <= 1; }
 };
 
 // A line of chat (or a quick message) from the sender's player. Reliable.

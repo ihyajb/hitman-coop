@@ -37,6 +37,7 @@ const char* MsgTypeName(MsgType p_Type) {
         case MsgType::PlayerState: return "PlayerState";
         case MsgType::NpcCheck: return "NpcCheck";
         case MsgType::NpcClaim: return "NpcClaim";
+        case MsgType::Shot: return "Shot";
         case MsgType::Pose: return "Pose";
         case MsgType::VictimPose: return "VictimPose";
         default: return "Unknown";

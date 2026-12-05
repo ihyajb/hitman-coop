@@ -816,6 +816,29 @@ TEST(Session_RestartReachesThePartnerInTheSameMission) {
     CHECK(d.clientWorld.restarts == 0);
 }
 
+TEST(Session_ShotsReachThePartnerOnlyInTheSameMission) {
+    Duo d(37);
+    d.HostLoads(c_Miami, 2);
+    d.Start();
+    d.Step(1.0);
+
+    // Not together yet (the client is in no mission): nothing to hear it from.
+    d.host.OnLocalShot(true);
+    d.Step(0.5);
+    CHECK(d.clientWorld.shotsHeard == 0);
+
+    d.ClientLoads(c_Miami, 2, 0.f);
+    REQUIRE(d.StepUntilSynced(2.0));
+
+    d.host.OnLocalShot(true);
+    d.client.OnLocalShot(true);
+    d.client.OnLocalShot(false);
+    d.Step(0.5);
+    CHECK(d.clientWorld.shotsHeard == 1);
+    CHECK(d.hostWorld.shotsHeard == 1);
+    CHECK(d.hostWorld.silentShots == 1);
+}
+
 TEST(Session_NpcPosesReachTheOtherGame) {
     Duo d(34);
     d.HostLoads(c_Miami, 5);

@@ -92,6 +92,9 @@ public:
     virtual void SetPartnerPaused(bool /*p_Paused*/) {}
     // The partner restarted the mission we are both in: restart ours the way the pause menu does.
     virtual void RestartMission() {}
+    // The partner's 47 fired (p_Sound: the shot started the gun's sound in their game): the
+    // stand-in's gun sounds the shot here.
+    virtual void PlayPartnerShot(bool /*p_Sound*/) {}
 
     // An NPC knocked out in the partner's game (by any means): knock ours out too.
     virtual void KnockOutNpc(uint64_t /*p_Id*/) {}
@@ -265,6 +268,9 @@ public:
     void SetLocalPlayerState(const MsgPlayerState& p_State) { m_LocalState = p_State; }
     // Our player restarted p_Scene (not one restarted for the partner): theirs restarts too.
     void OnLocalRestart(const std::string& p_Scene);
+    // Our 47 fired the gun in hand (p_Sound: the game let the shot start its sound): the partner
+    // hears it from the stand-in, while we are in the same mission.
+    void OnLocalShot(bool p_Sound);
 
     // Our game has a reason to run an NPC itself: our 47 hit it (a shot, a thrown item, a blow),
     // or it started looking into something only our game knows of (a coin our 47 threw). If the

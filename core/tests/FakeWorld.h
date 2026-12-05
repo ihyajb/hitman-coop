@@ -171,6 +171,7 @@ public:
     bool IsLocallyPaused() const override { return paused; }
     void SetPartnerPaused(bool p_Paused) override { heldPaused = p_Paused; }
     void RestartMission() override { ++restarts; }
+    void PlayPartnerShot(bool p_Sound) override { ++(p_Sound ? shotsHeard : silentShots); }
     void KnockOutNpc(uint64_t p_Id) override {
         ++knockOuts[p_Id];
 
@@ -270,6 +271,8 @@ public:
     bool paused = false;                    // our player has a pause menu open
     bool heldPaused = false;                // held paused for the partner
     int restarts = 0;                       // restarted for the partner
+    int shotsHeard = 0;                     // the partner's shots, with their sound
+    int silentShots = 0;                    // ... and without
     std::map<uint64_t, int> knockOuts;      // knocked out for the partner
     std::vector<std::string> chat;          // the partner's lines ("!" first: a quick message)
     std::vector<std::pair<uint64_t, coop::Vec3>> marks;

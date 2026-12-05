@@ -53,6 +53,7 @@ public:
     bool IsLocallyPaused() const override;
     void SetPartnerPaused(bool p_Paused) override;
     void RestartMission() override;
+    void PlayPartnerShot(bool p_Sound) override;
     // A restart we made for the partner: not told back to them (see HitmanCoop's scene load).
     bool TakeRestartForPartner() {
         const bool s_Was = m_RestartForPartner;
@@ -451,6 +452,13 @@ public:
     };
     StandInSlot m_HandSlot;
     StandInSlot m_BackSlot { .attach = 3 }; // eALBack
+    // The partner's shots, sounded by the stand-in's gun: the gun whose shot sound is going (until
+    // the trigger is let go: no shot for a moment), and when their last shot came.
+    void* m_ShotSounding = nullptr;
+    double m_LastPartnerShotAt = -100.0;
+    bool m_PartnerShotsOff = false; // the game faulted sounding one: no more this session
+    void UpdatePartnerShot();
+    void StopPartnerShot();
     // Where each puppet was last put (see SetNpcTransform), for the pose hook's world pins.
     struct NpcPin {
         void* animator = nullptr;

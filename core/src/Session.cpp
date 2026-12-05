@@ -866,6 +866,15 @@ void Session::HandleMessage(const Message& p_Msg, double p_Now) {
             break;
         }
 
+        case MsgType::Shot: {
+            MsgShot s_Shot;
+
+            if (Decode(p_Msg.payload, s_Shot) && IsSynced())
+                m_World.PlayPartnerShot(s_Shot.sound != 0);
+
+            break;
+        }
+
         case MsgType::Busy: {
             MsgBusy s_Busy;
 
@@ -1501,6 +1510,11 @@ void Session::UpdateLink(double p_Now) {
 void Session::OnLocalRestart(const std::string& p_Scene) {
     if (m_Conn && m_State == SessionState::Connected)
         m_Conn->SendReliable(MsgType::Restart, Encode(MsgRestart { p_Scene }));
+}
+
+void Session::OnLocalShot(bool p_Sound) {
+    if (m_Conn && IsSynced())
+        m_Conn->SendUnreliable(MsgType::Shot, Encode(MsgShot { static_cast<uint8_t>(p_Sound ? 1 : 0) }));
 }
 
 void Session::UpdatePause() {
