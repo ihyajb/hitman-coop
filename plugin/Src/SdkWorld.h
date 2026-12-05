@@ -449,7 +449,15 @@ public:
         std::string failedFor;
         int attach = 0; // EAttachLocation
         bool weapon = false;
+        // The game faulted attaching one here: this slot carries nothing until the next mission.
+        bool off = false;
+        bool shownTold = false; // its item's geometry was found hidden and shown (logged once)
     };
+    // The item in a slot shown, should the game have left its geometry hidden.
+    void ShowStandInItem(StandInSlot& p_Slot);
+    // Why the partner's last shots went unheard, each told once a mission.
+    std::string m_ShotSkipTold;
+    void NoteShotSkipped(const char* p_Why);
     StandInSlot m_HandSlot;
     StandInSlot m_BackSlot { .attach = 3 }; // eALBack
     // The partner's shots, sounded by the stand-in's gun: the gun whose shot sound is going (until
@@ -486,7 +494,7 @@ public:
     double m_NextNpcTable = 0.0;
     void NoteNpcTable();
     void FlushNpcPins();
-    bool m_StandInItemsOff = false; // the game faulted attaching one: none until the next mission
+    bool m_StandInItemsOff = false; // no items at all for the stand-in until the next mission (test)
     double m_StandInChangedAt = -100.0; // the stand-in last shown, hidden or given an item (see UpdateRestart)
     int ForgetStandInItem(const ZEntityRef& p_Item);
     void UpdateStandInItem();

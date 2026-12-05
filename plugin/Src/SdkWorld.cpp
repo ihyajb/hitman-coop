@@ -218,6 +218,7 @@ void SdkWorld::OnSceneCleared() {
     // were reset above, keeping only what the partner holds: asked for again in the next mission).
     m_HeldItem.clear();
     m_ShotSounding = nullptr;
+    m_ShotSkipTold.clear();
     m_Doors.clear();
     m_DoorsFound = false;
     m_DoorsSearchAt = 0.0;
@@ -3219,26 +3220,32 @@ namespace {
 
 void SdkWorld::PlayPartnerShot(bool p_Sound) {
     // Not a shot the game let start a sound (a silent dry fire), or no stand-in to hear it from.
-    if (!p_Sound || m_PartnerShotsOff || !m_InScene || !m_PartnerActor || m_PartnerHidden || !m_HandSlot.item)
+    if (!p_Sound || m_PartnerShotsOff || !m_InScene)
         return;
+
+    if (!m_PartnerActor || m_PartnerHidden)
+        return NoteShotSkipped("the stand-in isn't shown");
+
+    if (!m_HandSlot.item)
+        return NoteShotSkipped(m_HandSlot.off ? "the stand-in's hand is off after a fault" : "nothing in the stand-in's hand");
 
     auto* s_Weapon = m_HandSlot.item.m_entityRef.QueryInterface<ZHM5ItemWeapon>();
 
     // A copy of their gun isn't in its hand yet (a frame mid-draw, or its resource still loading).
     if (!s_Weapon)
-        return;
+        return NoteShotSkipped("what the stand-in holds isn't a gun");
 
     const auto& s_Fns = ShotSound();
 
     if (!s_Fns.start)
-        return;
+        return NoteShotSkipped("the game's shot sound wasn't found");
 
     auto* s_Raw = reinterpret_cast<uint8_t*>(s_Weapon);
     void* s_Ammo = nullptr;
     std::memcpy(&s_Ammo, s_Raw + s_Fns.ammoOffset, sizeof(s_Ammo));
 
     if (!s_Ammo)
-        return;
+        return NoteShotSkipped("the stand-in's gun has no ammunition set up");
 
     const BlackBox::Guarded s_Guard("sounding the partner's shot on the stand-in's gun");
 
@@ -3256,9 +3263,26 @@ void SdkWorld::PlayPartnerShot(bool p_Sound) {
         return;
     }
 
+    if (m_ShotSkipTold.find("[sounded]") == std::string::npos) {
+        m_ShotSkipTold += "[sounded]";
+        CoopLog::Fmt(coop::LogLevel::Info, "shot", "the partner's shots sound from the stand-in's %s", m_HandSlot.shown.c_str());
+    }
+
     m_ShotSounding = s_Weapon;
     m_LastPartnerShotAt = m_Now;
     BlackBox::Note("shot", "partner fired: sounded on the stand-in's %s", m_HandSlot.shown.c_str());
+}
+
+void SdkWorld::NoteShotSkipped(const char* p_Why) {
+    BlackBox::Note("shot", "partner fired, not heard: %s", p_Why);
+
+    // Each reason once a mission in the log, with what the stand-in holds.
+    if (m_ShotSkipTold.find(p_Why) != std::string::npos)
+        return;
+
+    m_ShotSkipTold += std::string("[") + p_Why + "]";
+    CoopLog::Fmt(coop::LogLevel::Info, "shot", "the partner fired, not heard here: %s (hand: %s)", p_Why,
+        m_HandSlot.shown.empty() ? "nothing" : m_HandSlot.shown.c_str());
 }
 
 void SdkWorld::UpdatePartnerShot() {
@@ -5411,6 +5435,34 @@ void SdkWorld::UpdateStandInItem() {
 
     UpdateStandInSlot(m_HandSlot, "hand");
     UpdateStandInSlot(m_BackSlot, "back");
+    ShowStandInItem(m_HandSlot);
+    ShowStandInItem(m_BackSlot);
+}
+
+void SdkWorld::ShowStandInItem(StandInSlot& p_Slot) {
+    // Only an item attached and settled (not one on its way), at most a few times a second.
+    if (!p_Slot.item || p_Slot.ticket || m_PartnerHidden || m_Now - m_StandInChangedAt < 0.25)
+        return;
+
+    auto* s_Item = p_Slot.item.m_entityRef.QueryInterface<ZHM5Item>();
+
+    if (!s_Item)
+        return;
+
+    // A gun the game made for an NPC to carry comes holstered: its geometry hidden, so the
+    // partner's gun didn't show in the stand-in's hand (and the shot came from nowhere).
+    ZEntityRef s_Geom = s_Item->m_rGeomentity.m_entityRef ? s_Item->m_rGeomentity.m_entityRef : s_Item->m_pGeomEntity.m_entityRef;
+
+    if (!s_Geom || s_Geom.GetProperty<bool>("m_bVisible").Get())
+        return;
+
+    s_Geom.SetProperty("m_bVisible", true);
+
+    if (!p_Slot.shownTold) {
+        p_Slot.shownTold = true;
+        CoopLog::Fmt(coop::LogLevel::Info, "held-item", "%s was hidden %s the stand-in: shown", p_Slot.shown.c_str(),
+            &p_Slot == &m_BackSlot ? "on the back of" : "in the hand of");
+    }
 }
 
 void SdkWorld::UpdateStandInSlot(StandInSlot& p_Slot, const char* p_Where) {
@@ -5434,8 +5486,8 @@ void SdkWorld::UpdateStandInSlot(StandInSlot& p_Slot, const char* p_Where) {
     DropStandInItem(p_Slot);
 
     // An item the game can't make here (not in this mission's resources) is tried again later.
-    // After a fault in the game's attach, this stand-in is given nothing more.
-    if (s_Want.empty() || m_StandInItemsOff || (s_Want == p_Slot.failedFor && m_Now - p_Slot.failedAt < 10.0))
+    // After a fault in the game's attach, this slot is given nothing more this mission.
+    if (s_Want.empty() || m_StandInItemsOff || p_Slot.off || (s_Want == p_Slot.failedFor && m_Now - p_Slot.failedAt < 10.0))
         return;
 
     ZEntityRef s_ActorRef = m_PartnerActor->m_pInventoryHandler->m_rActor.m_entityRef;
@@ -5510,17 +5562,21 @@ void SdkWorld::OnStandInItemCreated(uint32_t p_Ticket, TEntityRef<IItemBase> p_I
 
     if (!s_Attached) {
         // The game faulted attaching it. What was pending is dropped (never looked at again) and
-        // the stand-in carries nothing for the rest of this mission: better than a crash.
+        // this slot carries nothing for the rest of this mission: better than a crash. Only this
+        // slot: the faults seen were all a rifle slung on the back (4E6BBDEB, Miami), and turning
+        // every item off left the stand-in empty-handed, its gun unseen and its shots unheard.
         auto& s_PendingItems = m_PartnerActor->m_pInventoryHandler->m_aPendingItems;
         std::memset(static_cast<void*>(&s_PendingItems), 0, sizeof(s_PendingItems));
-        m_StandInItemsOff = true;
+        StandInSlot& s_Other = s_Slot == &m_HandSlot ? m_BackSlot : m_HandSlot;
+        s_Other.ticket = 0; // its pending item went with the rest: asked for again
+        s_Slot->off = true;
         s_Slot->ticket = 0;
         s_Slot->item = {};
         s_Slot->failedAt = m_Now;
         s_Slot->failedFor = s_Slot->shown;
         s_Slot->shown.clear();
-        CoopLog::Fmt(coop::LogLevel::Warn, "standin", "the game faulted attaching %s to the stand-in: it carries nothing until the next mission",
-            s_Slot->failedFor.c_str());
+        CoopLog::Fmt(coop::LogLevel::Warn, "standin", "the game faulted attaching %s to the stand-in's %s: nothing more there until the next mission",
+            s_Slot->failedFor.c_str(), s_Slot == &m_BackSlot ? "back" : "hand");
         return;
     }
 
