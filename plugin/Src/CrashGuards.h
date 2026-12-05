@@ -55,6 +55,11 @@ namespace CrashGuards {
     uint32_t SkippedThinks();
     // Restart guard 4: how often the game asked the actor manager for an actor it no longer has.
     uint32_t EmptySlots();
+    // Restart guard 5: how often a frame's update came to an active id with no actor in its slot.
+    uint32_t EmptyActive();
+    // AI group guard: how often a member left an AI situation in a guard's outfit without being in
+    // its guards' list (the stand-in, re-dressed since it joined).
+    uint32_t GroupMisfiled();
     void NoteCalmed(int32_t p_Wanted);
     // Test: where in HITMAN3.exe the calmed requests came from (return addresses, most frequent first).
     void NoteCalmedFrom(const void* const* p_Frames, int p_Count);

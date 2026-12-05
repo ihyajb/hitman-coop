@@ -21,6 +21,8 @@ namespace {
         SkipUnit,   // at a function's entry (an actor's AI record in rcx): return at once
         NullGuard,  // a call whose result is read through: return instead when it is null
         NullSlot,   // at a function's entry (the actor manager in rcx, a runtime id in edx): return when that slot has no actor
+        SkipEmpty,  // in a loop over the active runtime ids: go on to the next id when its slot has no actor
+        GroupMember, // an AI situation dropping a member: by whether it is in the guards' list, not by its outfit now
     };
 
     // Each place is found by its code pattern (IDA style, ?? any byte), wherever a game build has
@@ -72,7 +74,28 @@ namespace {
         // out already: a guest's game went down there when the host's mission ended and the
         // guest's restarted for it (3.290.1, +0x16ab68 reading 0x28).
         { "restart guard 4", "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00 0F 28 05 ?? ?? ?? ?? 48 8D 35 ?? ?? ?? ?? 4C 63 F2 48 8D BE", 15, Kind::NullSlot },
+        // A per-frame update over the actor manager's active runtime ids: movsxd rbx,[rcx+rbp*4];
+        // add rbx,<first slot>; add rbx,rbx; mov rcx,[r13+rbx*8]; mov rax,[rcx+..]; cmp byte
+        // ptr [rax+..],0; je (3.300.0: +0x43d810). Right after Restart Mission the list still held
+        // the old stand-in's id (one past the mission's NPCs) with no actor in its slot, and the
+        // guest's game went down reading through it (+0x43d823 reading 0xa8, rcx = 0).
+        { "restart guard 5", "48 63 1C A9 48 81 C3 ?? ?? ?? ?? 48 03 DB 49 8B 4C DD 00 48 8B 81 ?? ?? ?? ?? 80 78 ?? 00 0F 84", 14, Kind::SkipEmpty },
+        // An AI situation (ZInvestigateCautiousSituation's vtable slot 33) dropping a member: it
+        // keeps guards in one list and civilians in another, chosen by the actor type of the outfit
+        // worn when the member joined (m_eActorType != 0: the guards' list), and on the way out it
+        // looks only at the outfit worn now (== 1: erase from the guards' list, never checking it
+        // is there). The stand-in changes outfit whenever the partner does, so one that joined as
+        // a civilian (its AI runs for its first moments) and left as a guard took the last guard
+        // out instead, or with none left read slot -1 and crashed (3.300.0: +0x5db40d, a VIP's
+        // evacuation pulling it out of an investigation). mov rax,[rdi+<actor>]; mov rcx,
+        // [rax+<outfit>]; cmp dword ptr [rcx+<actor type>],1; jne <not a guard>; inc dword ptr
+        // [rdi+8]; lea r15,[r13+<guards>]; mov eax,[r15+<count>]; mov rsi,r15; lea rcx,
+        // [r15+rax*8]; ... the search (+0x5db35f).
+        { "AI group guard", "48 8B 87 ?? ?? ?? ?? 48 8B 88 ?? ?? ?? ?? 83 B9 ?? ?? ?? ?? 01 0F 85 ?? ?? ?? ?? FF 47 08 4D 8D BD ?? ?? ?? ?? 41 8B 87 ?? ?? ?? ?? 49 8B F7 49 8D 0C C7 4C 3B F9 74 0E 48 39 3E 74 0C 48 83 C6 08 48 3B F1 75 F2 48 8B F1 48 8B CF E8", 27, Kind::GroupMember },
     };
+
+    // restart guard 5's next id: inc ebp; lea rcx,[ids]; cmp ebp,r15d; jb <the loop's start>.
+    constexpr const char* c_NextActiveId = "FF C5 48 8D 0D ?? ?? ?? ?? 41 3B EF 0F 82";
 
     // Where the reasoning's per-actor AI records are: the actor manager passes their table to the
     // loop that calls it (lea rcx,[table]; ...; call loop), and the loop indexes it by runtime id
@@ -119,6 +142,8 @@ namespace {
     std::unordered_map<void*, void*> g_PuppetActors;
     std::atomic<uint32_t> g_SkippedThinks = 0;
     std::atomic<uint32_t> g_EmptySlots = 0;   // restart guard 4: calls for an id with no actor, skipped
+    std::atomic<uint32_t> g_EmptyActive = 0;  // restart guard 5: active ids with no actor, skipped
+    std::atomic<uint32_t> g_GroupMisfiled = 0; // AI group guard: a member left by an outfit it didn't join in
     std::atomic<uint32_t> g_MutedLines = 0;   // counted by the stub
     std::atomic<uint32_t> g_AllLines = 0;     // every actor's, for comparison
     std::atomic<uint32_t> g_Calmed = 0;
@@ -439,6 +464,10 @@ uint32_t CrashGuards::SkippedThinks() { return g_SkippedThinks; }
 
 uint32_t CrashGuards::EmptySlots() { return g_EmptySlots; }
 
+uint32_t CrashGuards::EmptyActive() { return g_EmptyActive; }
+
+uint32_t CrashGuards::GroupMisfiled() { return g_GroupMisfiled; }
+
 bool CrashGuards::IsStandInKnowledge(const void* p_Knowledge) {
     return p_Knowledge && p_Knowledge == g_Knowledge.load(std::memory_order_relaxed);
 }
@@ -648,6 +677,63 @@ int CrashGuards::Install() {
             // original:
             s_Stub.insert(s_Stub.end(), s_Patch.original.begin(), s_Patch.original.end());
             EmitJump(s_Stub, s_Resume);
+        }
+        else if (s_Patch.kind == Kind::SkipEmpty) {
+            // The loop's own "next id", found just after and checked to jump back to this match.
+            uintptr_t s_Next = FindFirst(c_NextActiveId, s_At, std::min(s_At + 0x400, s_To));
+
+            if (!s_Next || RelTarget(s_Next + 14) != s_At)
+                continue;
+
+            s_Stub.insert(s_Stub.end(), s_Patch.original.begin(), s_Patch.original.end()); // rbx: the slot
+            Emit(s_Stub, { 0x49, 0x83, 0x7C, 0xDD, 0x00, 0x00 }); // cmp qword ptr [r13+rbx*8],0
+            Emit(s_Stub, { 0x75, 0x1B });                         // jne resume (10 + 3 + 14 bytes on)
+            Emit(s_Stub, { 0x48, 0xB8 });                         // mov rax,&g_EmptyActive (the next instruction loads rax)
+            Emit64(s_Stub, reinterpret_cast<uint64_t>(&g_EmptyActive));
+            Emit(s_Stub, { 0xF0, 0xFF, 0x00 });                   // lock inc dword ptr [rax]
+            EmitJump(s_Stub, s_Next);
+            // resume:
+            EmitJump(s_Stub, s_Resume);
+        }
+        else if (s_Patch.kind == Kind::GroupMember) {
+            const uintptr_t s_NotGuard = RelTarget(s_At + 23);  // the jne's target
+            const uint32_t s_List = U32(s_At + 33);             // lea r15,[r13+<guards>]
+            const uint32_t s_Count = U32(s_At + 40);            // mov eax,[r15+<count>]
+
+            if (s_NotGuard < s_From || s_NotGuard >= s_To || s_List == 0 || s_Count == 0 || s_Count > 0x10000)
+                continue;
+
+            // rax and rcx are free: the replaced instructions load both, and both paths load
+            // them again before use.
+            Emit(s_Stub, { 0x49, 0x8D, 0x85 });       // lea rax,[r13+<guards>]
+            Emit32(s_Stub, s_List);
+            Emit(s_Stub, { 0x8B, 0x88 });             // mov ecx,[rax+<count>]
+            Emit32(s_Stub, s_Count);
+            Emit(s_Stub, { 0x48, 0x8D, 0x0C, 0xC8 }); // lea rcx,[rax+rcx*8]: the end
+            // next:
+            Emit(s_Stub, { 0x48, 0x39, 0xC8 });       // cmp rax,rcx
+            Emit(s_Stub, { 0x74, 0x19 });             // je misfiled (3 + 2 + 4 + 2 + 14 bytes on)
+            Emit(s_Stub, { 0x48, 0x39, 0x38 });       // cmp [rax],rdi
+            Emit(s_Stub, { 0x74, 0x06 });             // je listed (4 + 2 bytes on)
+            Emit(s_Stub, { 0x48, 0x83, 0xC0, 0x08 }); // add rax,8
+            Emit(s_Stub, { 0xEB, 0xF0 });             // jmp next (back 16 bytes)
+            // listed: the game's own erase, whatever it wears now
+            EmitJump(s_Stub, s_Resume);
+            // misfiled: not in the guards' list (a civilian, or it joined as one): the game's
+            // path for those. Counted only when it wears a guard's outfit now.
+            Emit(s_Stub, { 0x48, 0x8B, 0x87 });       // mov rax,[rdi+<actor>]
+            Emit32(s_Stub, U32(s_At + 3));
+            Emit(s_Stub, { 0x48, 0x8B, 0x88 });       // mov rcx,[rax+<outfit>]
+            Emit32(s_Stub, U32(s_At + 10));
+            Emit(s_Stub, { 0x83, 0xB9 });             // cmp dword ptr [rcx+<actor type>],1
+            Emit32(s_Stub, U32(s_At + 16));
+            Emit(s_Stub, { 0x01 });
+            Emit(s_Stub, { 0x75, 0x0D });             // jne not counted (10 + 3 bytes on)
+            Emit(s_Stub, { 0x48, 0xB8 });             // mov rax,&g_GroupMisfiled
+            Emit64(s_Stub, reinterpret_cast<uint64_t>(&g_GroupMisfiled));
+            Emit(s_Stub, { 0xF0, 0xFF, 0x00 });       // lock inc dword ptr [rax]
+            // not counted:
+            EmitJump(s_Stub, s_NotGuard);
         }
         else if (s_Patch.kind == Kind::NullGuard) {
             const uint64_t s_Next = RelTarget(s_At + 33);

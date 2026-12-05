@@ -105,6 +105,8 @@ void HitmanCoop::LogPerf(double p_Now, double p_FrameGap, double p_ModMs) {
         w.since = p_Now;
         w.skippedThinks = CrashGuards::SkippedThinks();
         w.emptySlots = CrashGuards::EmptySlots();
+        w.emptyActive = CrashGuards::EmptyActive();
+        w.groupMisfiled = CrashGuards::GroupMisfiled();
         return;
     }
 
@@ -151,10 +153,24 @@ void HitmanCoop::LogPerf(double p_Now, double p_FrameGap, double p_ModMs) {
         CoopLog::Fmt(coop::LogLevel::Warn, "guard", "restart guard 4 stepped in %u times: the game asked for an actor a restart had taken out (it would have crashed)",
             s_Empty - w.emptySlots);
 
+    const uint32_t s_EmptyActive = CrashGuards::EmptyActive();
+
+    if (s_EmptyActive != w.emptyActive)
+        CoopLog::Fmt(coop::LogLevel::Warn, "guard", "restart guard 5 stepped in %u times: a frame's update came to an actor a restart had taken out (it would have crashed)",
+            s_EmptyActive - w.emptyActive);
+
+    const uint32_t s_Misfiled = CrashGuards::GroupMisfiled();
+
+    if (s_Misfiled != w.groupMisfiled)
+        CoopLog::Fmt(coop::LogLevel::Warn, "guard", "AI group guard stepped in %u times: an NPC left an AI group in a guard's outfit it didn't join in (it would have crashed or dropped another guard)",
+            s_Misfiled - w.groupMisfiled);
+
     w = {};
     w.since = p_Now;
     w.skippedThinks = s_Skipped;
     w.emptySlots = s_Empty;
+    w.emptyActive = s_EmptyActive;
+    w.groupMisfiled = s_Misfiled;
 }
 
 std::string HitmanCoop::BugReportResult() const {

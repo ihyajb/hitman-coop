@@ -63,6 +63,8 @@ private:
         double modSum = 0.0, modMax = 0.0;
         uint32_t skippedThinks = 0;
         uint32_t emptySlots = 0;
+        uint32_t emptyActive = 0;
+        uint32_t groupMisfiled = 0;
     } m_Perf;
     // The bug report (CO-OP > About): logs, crash reports, settings and diagnostics in one zip.
     void SaveBugReport(const std::string& p_Diagnostics);
