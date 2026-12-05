@@ -697,6 +697,12 @@ bool SdkWorld::UpdateSceneState() {
 
     m_InScene = true;
     m_SceneReadyAt = m_Now;
+
+    // The last mission's stand-in is gone with it: not taken for one of this mission's NPCs that
+    // lands at its address (its lines were muted). Only before this mission's stand-in is made.
+    if (!m_PartnerActor)
+        CrashGuards::ForgetActor();
+
     return true;
 }
 
@@ -1034,9 +1040,12 @@ SdkWorld::Spawn SdkWorld::SpawnPartner(const coop::Transform& p_Xf) {
     Logger::Info("[HitmanCoop] Spawned partner stand-in (outfit {}, partner's {}).", s_Wear.repositoryId,
         m_HasPartnerOutfit ? s_Outfit.repositoryId : std::string("not here yet"));
 
+    // Held off restarts and the like for a moment while the game settles the new stand-in. It
+    // was set only when tracing, so outside the tests a restart could land mid-spawn.
+    m_StandInChangedAt = m_Now;
+
     if (m_Trace) {
         char s_Text[128];
-        m_StandInChangedAt = m_Now;
         std::snprintf(s_Text, sizeof(s_Text), "partner: spawned, actor %p entity %p", static_cast<void*>(s_Actor),
             static_cast<void*>(s_Entity.m_pObj));
         m_Trace(s_Text);
@@ -1365,7 +1374,7 @@ void SdkWorld::PickLocalVictim() {
         m_VictimPickAt = m_Now;
 
         for (const auto& [s_Id, s_Actor] : m_NpcsById) {
-            if (!s_Actor || !s_Actor->m_bEnabled || m_HeldDown.count(s_Id) || s_Actor == m_RemoteVictim)
+            if (!s_Actor || !s_Actor->m_bEnabled || s_Actor == m_RemoteVictim)
                 continue;
 
             ZEntityRef s_Ref;
@@ -1379,8 +1388,14 @@ void SdkWorld::PickLocalVictim() {
             const bool s_Down = ActorDown(s_Actor);
             float s_Score;
 
+            // A body the partner knocked out is held down here (killed, reported alive) and was
+            // left out entirely: dragged by our 47, the partner saw the stand-in drag nothing while
+            // the body stayed put. Dragged, it is streamed as any body is (as knocked out, see
+            // GetLocalVictim).
             if (s_Actor->m_bIsBeingDragged && s_Distance < 3.f)
                 s_Score = s_Distance - 10.f;
+            else if (m_HeldDown.count(s_Id))
+                continue;
             // (No time yet on the frame it goes down: it was dropped right there, released standing
             // to the partner, whose copy then got up again.)
             else if (s_Actor == m_LocalVictim && s_Down && (m_LocalVictimDownAt < 0.0 || m_Now - m_LocalVictimDownAt < 4.0) &&
@@ -1440,6 +1455,11 @@ bool SdkWorld::GetLocalVictim(uint64_t& p_Id, coop::Transform& p_Xf, coop::Pose&
     p_Xf = ToTransform(s_Spatial->GetObjectToWorldMatrix());
     p_Flags = (Dead(m_LocalVictim) ? 0 : coop::NpcFlag_Alive) |
         (Pacified(m_LocalVictim) ? coop::NpcFlag_Pacified : 0);
+
+    // Knocked out on the partner's screen (dead here only for want of a knock-out call): told as
+    // knocked out, or the partner's game would kill it for our drag.
+    if (m_HeldDown.count(m_LocalVictimId))
+        p_Flags = coop::NpcFlag_Alive | coop::NpcFlag_Pacified;
     BonesToPose(m_VictimBones, p_Pose);
     return true;
 }
@@ -1642,7 +1662,9 @@ void SdkWorld::PutDown(ZActor* p_Actor, uint64_t p_Id, uint8_t p_Flags) {
     const bool s_Alive = (p_Flags & coop::NpcFlag_Alive) != 0;
     m_DownForPartner.insert(p_Id);
 
-    if (s_Alive)
+    // Held down: killed here to stand for the partner's knock-out. One already down here (a body
+    // of ours the partner now drags) is what it is, and stays out of that list.
+    if (s_Alive && !ActorDown(p_Actor))
         m_HeldDown.insert(p_Id);
 
     if (!ActorDown(p_Actor)) {
@@ -4870,8 +4892,15 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         }
 
         // In our 47's hands (even right after the takedown).
-        if (s_Actor != m_RemoteVictim && (s_Actor->m_bIsBeingDragged || s_Actor->m_bIsBeingDumped))
+        if (s_Actor != m_RemoteVictim && (s_Actor->m_bIsBeingDragged || s_Actor->m_bIsBeingDumped)) {
+            // Logged once a handling: with "put away" (or "moved") later, the log shows a body hide
+            // or drag from start to end, and where one went missing.
+            if (!s_Body.handled && m_Trace)
+                m_Trace(std::string("body: ") + s_Actor->m_sActorName.c_str() + (s_Actor->m_bIsBeingDumped ? " being dumped" : " being dragged") +
+                    " by our 47");
+
             s_Body.handled = true;
+        }
 
         // Where it fell, in each game its own way (a fall takes a few seconds): nothing to tell. The
         // partner's victim moves with their stream.
@@ -4922,16 +4951,39 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         if (s_Body.gone || s_Body.hidden || !s_Body.handled || m_NpcsById.contains(s_Id))
             continue;
 
+        // Disabled, or no longer among the mission's active actors at all (taken out of it): looked
+        // for among all of them, so a body the game deactivated as it was put away is told too.
+        const auto IsIt = [&](const TEntityRef<ZActor>& p_Entry) {
+            return p_Entry.m_pInterfaceRef && p_Entry.m_entityRef && p_Entry.m_entityRef->GetType() &&
+                p_Entry.m_entityRef->GetType()->m_nEntityID == s_Id;
+        };
+        bool s_TakenOut = false;
+
         for (const auto& s_Entry : Globals::ActorManager->m_activatedActors) {
-            if (s_Entry.m_pInterfaceRef && !s_Entry.m_pInterfaceRef->m_bEnabled && s_Entry.m_entityRef &&
-                s_Entry.m_entityRef->GetType() && s_Entry.m_entityRef->GetType()->m_nEntityID == s_Id) {
-                s_Body.gone = s_Body.hidden = true;
-                coop::Transform s_Where;
-                s_Where.pos = s_Body.agreed;
-                p_Out.push_back({ s_Id, static_cast<uint8_t>(coop::ItemFlag_Body | coop::ItemFlag_BodyHidden), s_Where });
+            if (IsIt(s_Entry)) {
+                s_TakenOut = !s_Entry.m_pInterfaceRef->m_bEnabled || s_Entry.m_pInterfaceRef->m_bBodyHidden;
+                goto Decided;
+            }
+        }
+
+        for (const auto& s_Entry : Globals::ActorManager->m_aActors) {
+            if (IsIt(s_Entry)) {
+                s_TakenOut = true; // known to the mission, no longer active in it
                 break;
             }
         }
+
+    Decided:
+        if (!s_TakenOut)
+            continue;
+
+        s_Body.gone = s_Body.hidden = true;
+        coop::Transform s_Where;
+        s_Where.pos = s_Body.agreed;
+        p_Out.push_back({ s_Id, static_cast<uint8_t>(coop::ItemFlag_Body | coop::ItemFlag_BodyHidden), s_Where });
+
+        if (m_Trace)
+            m_Trace("body: " + std::to_string(s_Id) + " taken out of the mission after our 47 handled it: put away, told to the partner");
     }
 }
 
@@ -5542,16 +5594,52 @@ void SdkWorld::OnStandInItemCreated(uint32_t p_Ticket, TEntityRef<IItemBase> p_I
         return;
     }
 
-    for (auto& s_Pending : m_PartnerActor->m_pInventoryHandler->m_aPendingItems) {
+    auto& s_PendingList = m_PartnerActor->m_pInventoryHandler->m_aPendingItems;
+    bool s_Found = false;
+
+    for (auto& s_Pending : s_PendingList) {
         if (s_Pending.m_nTicket == p_Ticket) {
             s_Pending.m_rItem = TEntityRef<IItem>(p_Item.m_entityRef);
             s_Slot->item = s_Pending.m_rItem;
+            s_Found = true;
             break;
         }
     }
 
-    BlackBox::Note("standin", "attaching %s (%s, attach %d, weapon %d)", s_Slot->shown.c_str(),
-        s_Slot == &m_BackSlot ? "back" : "hand", s_Slot->attach, s_Slot->weapon ? 1 : 0);
+    // Nothing pending for it any more: not left lying in the world, asked for again later.
+    if (!s_Found) {
+        if (p_Item.m_entityRef && Globals::WorldInventory)
+            Functions::ZWorldInventory_DestroyItem->Call(Globals::WorldInventory, p_Item);
+
+        s_Slot->ticket = 0;
+        s_Slot->shown.clear();
+        return;
+    }
+
+    // The game attaches every pending item at once, and reads through each one's item: one whose
+    // copy hadn't come in yet (the other slot's, asked for in the same moment: a gun drawn while
+    // another goes on the back), or one given up on, was a null read inside the game
+    // (+0xcac02 reading 0x0, caught: every fault seen while attaching). Only the ones with their
+    // item go in now; those still on their way are put back after, and stale ones dropped.
+    std::vector<ZActorInventoryHandler::SPendingItemInfo> s_Ready, s_Waiting;
+
+    for (const auto& s_Pending : s_PendingList) {
+        if (s_Pending.m_rItem.m_entityRef)
+            s_Ready.push_back(s_Pending);
+        else if (s_Pending.m_nTicket && (s_Pending.m_nTicket == m_HandSlot.ticket || s_Pending.m_nTicket == m_BackSlot.ticket))
+            s_Waiting.push_back(s_Pending);
+    }
+
+    // Left as it is when every entry has its item.
+    if (s_Ready.size() != s_PendingList.size()) {
+        s_PendingList.clear();
+
+        for (const auto& s_Pending : s_Ready)
+            s_PendingList.push_back(s_Pending);
+    }
+
+    BlackBox::Note("standin", "attaching %s (%s, attach %d, weapon %d; %zu more on the way)", s_Slot->shown.c_str(),
+        s_Slot == &m_BackSlot ? "back" : "hand", s_Slot->attach, s_Slot->weapon ? 1 : 0, s_Waiting.size());
     m_StandInChangedAt = m_Now;
 
     bool s_Attached = false;
@@ -5559,6 +5647,11 @@ void SdkWorld::OnStandInItemCreated(uint32_t p_Ticket, TEntityRef<IItemBase> p_I
         const BlackBox::Guarded s_Guard("the game attaching an item to the stand-in");
         s_Attached = FinalizePendingRaw(m_PartnerActor->m_pInventoryHandler);
     }
+
+    // The ones still on their way, back in the list for when their item comes.
+    if (s_Attached)
+        for (const auto& s_Pending : s_Waiting)
+            s_PendingList.push_back(s_Pending);
 
     if (!s_Attached) {
         // The game faulted attaching it. What was pending is dropped (never looked at again) and

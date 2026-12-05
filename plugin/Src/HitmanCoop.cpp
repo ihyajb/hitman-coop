@@ -94,6 +94,47 @@ void HitmanCoop::AppendLog(const std::string& p_Line) {
     CoopLog::Tagged(coop::LogLevel::Info, p_Line);
 }
 
+void HitmanCoop::UpdateKeepRunning(bool p_InCoop) {
+    // Every pause request name the game makes, once a session: what to add to no_pause_requests
+    // for a menu that still stops the game.
+    const std::vector<std::string> s_Requests = GamePause::Requests();
+
+    for (const std::string& s_Name : s_Requests)
+        if (m_PauseNamesSeen.insert(s_Name).second)
+            CoopLog::Fmt(coop::LogLevel::Info, "pause", "the game asked to pause: \"%s\" (menu %d open)", s_Name.c_str(), m_LastMenu.load());
+
+    if (!m_KeepRunningSetting || !p_InCoop || !m_World.IsInScene())
+        return;
+
+    for (const std::string& s_Name : s_Requests) {
+        if (std::find(m_NoPauseNames.begin(), m_NoPauseNames.end(), s_Name) == m_NoPauseNames.end() || !GamePause::Release(s_Name))
+            continue;
+
+        // Once a session each: the log says it works without a line every time a menu opens.
+        if (m_PauseNamesSeen.insert("released:" + s_Name).second)
+            CoopLog::Fmt(coop::LogLevel::Info, "pause", "keep running in menus: let go of the game's pause \"%s\" (menu %d open)", s_Name.c_str(),
+                m_LastMenu.load());
+    }
+}
+
+std::string HitmanCoop::FrameParts::Costliest() const {
+    std::vector<std::pair<double, const char*>> s_Sorted;
+
+    for (int i = 0; i < count; ++i)
+        s_Sorted.emplace_back(parts[i].second, parts[i].first);
+
+    std::sort(s_Sorted.rbegin(), s_Sorted.rend());
+    std::string s_Out;
+    char s_Text[96];
+
+    for (size_t i = 0; i < s_Sorted.size() && i < 3; ++i) {
+        std::snprintf(s_Text, sizeof(s_Text), "%s%s %.1f ms", s_Out.empty() ? "" : ", ", s_Sorted[i].second, s_Sorted[i].first);
+        s_Out += s_Text;
+    }
+
+    return s_Out;
+}
+
 // Every 10 s: the game's frame rate and what the mod took of each frame, and whether the patch that
 // stops puppets' AI is doing its job (puppets with none of their AI skipped run their own AI against
 // the partner's positions: NPCs jitter, slide and walk off).
@@ -146,6 +187,9 @@ void HitmanCoop::LogPerf(double p_Now, double p_FrameGap, double p_ModMs) {
             m_SlowMode ? ", slow-PC mode" : "", m_World.IsInScene() ? "yes" : "no", s_Puppets, s_SkippedNow,
             s_Puppets > 0 && s_SkippedNow == 0 ? " (PUPPETS' AI ISN'T BEING SKIPPED: they run their own AI against the partner's positions)" : "",
             s_PinText);
+
+    if (!w.slowestParts.empty() && w.modMax > 20.0)
+        CoopLog::Fmt(coop::LogLevel::Info, "perf", "the mod's slowest frame (%.1f ms) went to: %s", w.modMax, w.slowestParts.c_str());
 
     const uint32_t s_Empty = CrashGuards::EmptySlots();
 
@@ -668,6 +712,21 @@ void HitmanCoop::LoadSettings() {
     m_Feet = GetSettingBool("general", "feet", false);
     m_ColourBlind = GetSettingBool("general", "colour_blind", false);
     m_MapNoPause = GetSettingBool("general", "partner_map_no_pause", false);
+    m_KeepRunning = GetSettingBool("general", "keep_running_in_menus", false);
+    {
+        m_NoPauseNames.clear();
+        const ZString s_Names = GetSetting("general", "no_pause_requests", "UI_Menus");
+        std::stringstream s_In(std::string(s_Names.c_str(), s_Names.size()));
+
+        for (std::string s_Name; std::getline(s_In, s_Name, ',');) {
+            s_Name.erase(0, s_Name.find_first_not_of(" \t"));
+            s_Name.erase(s_Name.find_last_not_of(" \t") + 1);
+
+            // Never our own holds, nor a load's (the game must stop while it loads).
+            if (!s_Name.empty() && s_Name.rfind("HitmanCoop", 0) != 0 && s_Name != "UI_Busy")
+                m_NoPauseNames.push_back(s_Name);
+        }
+    }
     m_ToastKillFeed = GetSettingBool("notifications", "kill_feed", true);
     m_ToastChallenges = GetSettingBool("notifications", "challenges", true);
     m_ToastAlerts = GetSettingBool("notifications", "partner_alerts", true);
@@ -744,6 +803,7 @@ void HitmanCoop::ApplySettings() {
     m_WaitForPartnerSetting = m_WaitForPartner;
     m_StreamerSetting = m_Streamer;
     m_MapNoPauseSetting = m_MapNoPause;
+    m_KeepRunningSetting = m_KeepRunning;
     m_TargetAssistSetting = m_TargetAssist;
     m_FeetSetting = m_Feet;
     m_SyncQualitySetting = m_SyncQuality;
@@ -812,6 +872,16 @@ void HitmanCoop::SaveSettings() {
     SetSettingBool("general", "feet", m_Feet);
     SetSettingBool("general", "colour_blind", m_ColourBlind);
     SetSettingBool("general", "partner_map_no_pause", m_MapNoPause);
+    SetSettingBool("general", "keep_running_in_menus", m_KeepRunning);
+    {
+        // Written out, so the list can be found and added to by hand.
+        std::string s_Names;
+
+        for (const auto& s_Name : m_NoPauseNames)
+            s_Names += (s_Names.empty() ? "" : ",") + s_Name;
+
+        SetSetting("general", "no_pause_requests", ZString(std::string_view(s_Names.empty() ? std::string("UI_Menus") : s_Names)));
+    }
     SetSettingBool("notifications", "kill_feed", m_ToastKillFeed);
     SetSettingBool("notifications", "challenges", m_ToastChallenges);
     SetSettingBool("notifications", "partner_alerts", m_ToastAlerts);
@@ -1459,7 +1529,26 @@ void HitmanCoop::ProcessCommands(double p_Now) {
         }
 
         coop::SessionConfig s_Config;
-        s_Config.playerName = s_Command.name.empty() ? "Agent" : s_Command.name;
+        // A name left as it came ("Agent", or none): the player's Steam name, when Steam is up.
+        // Everyone was "Agent" to their partner.
+        std::string s_PlayerName = s_Command.name;
+
+        if ((s_PlayerName.empty() || _stricmp(s_PlayerName.c_str(), "Agent") == 0) && SteamLink::Available() && !SteamLink::SelfName().empty()) {
+            s_PlayerName = SteamLink::SelfName();
+
+            // At most 63 bytes on the wire (MsgHello takes 64): a longer UTF-8 name (emoji, CJK)
+            // would have been refused. Cut between characters, never inside one.
+            if (s_PlayerName.size() > 63) {
+                size_t s_Cut = 63;
+
+                while (s_Cut > 0 && (static_cast<unsigned char>(s_PlayerName[s_Cut]) & 0xC0) == 0x80)
+                    --s_Cut;
+
+                s_PlayerName.resize(s_Cut);
+            }
+        }
+
+        s_Config.playerName = s_PlayerName.empty() ? "Agent" : s_PlayerName;
         s_Config.modVersion = c_ModVersion;
         s_Config.gameVersion = m_GameVersion;
 
@@ -1560,6 +1649,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     std::lock_guard s_Lock(m_SessionMutex);
 
     const double s_Now = Now();
+    m_Parts.Start(s_Now);
     const double s_FrameGap = m_LastFrame > 0.0 ? s_Now - m_LastFrame : 0.0;
     m_LastFrame = s_Now;
     m_World.SetClock(s_Now);
@@ -1702,6 +1792,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     }
 
     UpdateLoadStage(s_Now);
+    m_Parts.Mark("scene and commands", Now());
 
     // Back in the mission that was cleared, without it being loaded again: rebuilt in place, a
     // restart (if the clear before it didn't already say so).
@@ -1740,6 +1831,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         s_Config.npcPoseMax = s_Quality.poses;
         s_Config.npcPoseRange = s_Quality.range;
         UpdatePlayerState();
+        m_Parts.Mark("player state", Now());
 
         const float s_Dt = static_cast<float>(std::min(p_UpdateEvent.m_RealTimeDelta.ToSeconds(), 0.25));
 
@@ -1751,6 +1843,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         try {
             const BlackBox::Scope s_Section("the session's tick");
             m_Session->Tick(s_Now, s_Dt);
+            m_Parts.Mark("session tick (NPCs, network)", Now());
         }
         catch (const std::exception& s_Error) {
             Logger::Error("[HitmanCoop] Session error: {}", s_Error.what());
@@ -1785,6 +1878,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     m_World.UpdateMarks();
     m_World.UpdatePartnerGlow(m_ShowSilhouette);
     m_World.UpdatePeerAlerts();
+    m_Parts.Mark("busy, hotkeys, marks, glow, alerts", Now());
 
     // The game's own online connections (Steam, IOI's servers): drops logged, and told during co-op.
     const bool s_Connected = m_FrameStatus.state == coop::SessionState::Connected;
@@ -1819,6 +1913,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         m_World.SetPartnerMenuIgnored(m_MapNoPauseSetting && s_Browsing);
     }
 
+    UpdateKeepRunning(m_FrameStatus.state == coop::SessionState::Connected);
     m_World.UpdatePauseCap();
     UpdateWaitForPartner(s_Now, m_FrameStatus);
     m_World.UpdateRestart(m_LevelState == static_cast<int>(ZLevelManager::EGameState::EGS_Playing));
@@ -1863,9 +1958,12 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         }
     }
 
+    m_Parts.Mark("events, held items", Now());
     m_World.UpdatePoses();
+    m_Parts.Mark("poses, stand-in items, script sync", Now());
     PublishStatus();
     RunTestChannel(s_Now);
+    m_Parts.Mark("status, test channel", Now());
 
     // The frame rate in a mission (a slow PC, or a heavy scene): below about 28 fps for 3 s the mod
     // does less; back above 40 fps it does it all again.
@@ -1889,6 +1987,11 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
 
     const double s_ModMs = (Now() - s_Now) * 1000.0;
     m_ModCostMs = static_cast<float>(m_ModCostMs * 0.95 + s_ModMs * 0.05);
+
+    // The window's slowest frame so far: what it spent its time on.
+    if (s_ModMs > m_Perf.modMax && s_ModMs > 20.0)
+        m_Perf.slowestParts = m_Parts.Costliest();
+
     LogPerf(s_Now, s_FrameGap, s_ModMs);
 
     // A heartbeat in the trace (not the log), so the last line before a crash says when it happened.
@@ -2583,11 +2686,11 @@ DEFINE_PLUGIN_DETOUR(HitmanCoop, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bo
         const auto s_Local = SDK()->GetLocalPlayer();
 
         if (s_Local && th->m_pOwner == s_Local.m_entityRef) {
+            // Under the frame's lock: the world's noise spots are taken and cleared there.
+            std::lock_guard s_Lock(m_SessionMutex);
             m_World.OnOwnShot();
 
             // The partner hears it from the stand-in's gun.
-            std::lock_guard s_Lock(m_SessionMutex);
-
             if (m_Session)
                 m_Session->OnLocalShot(p_MayStartSound);
         }
@@ -2599,6 +2702,9 @@ DEFINE_PLUGIN_DETOUR(HitmanCoop, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bo
 // A body stripped (or dressed) in our game: the partner's game does the same (see SdkWorld).
 DEFINE_PLUGIN_DETOUR(HitmanCoop, void, OnActorSetOutfit, ZActor* th, TEntityRef<ZGlobalOutfitKit> p_Outfit, int32_t p_Charset,
     int32_t p_Variation, bool p_Nude) {
+    // Under the frame's lock (recursive: our own SetOutfit calls come from inside the frame): it
+    // reads the NPC list and queues events the frame rebuilds and sends.
+    std::lock_guard s_Lock(m_SessionMutex);
     m_World.OnActorOutfitSet(th, p_Outfit.m_pInterfaceRef, p_Charset, p_Variation, p_Nude);
     return HookResult<void>(HookAction::Continue());
 }

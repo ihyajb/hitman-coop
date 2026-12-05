@@ -33,6 +33,9 @@ namespace CrashGuards {
     // The stand-in. Kept until the next one: it must still be set while the scene tears it down.
     // The restart guards cover every stand-in set (the last 16).
     void SetActor(void* p_Actor);
+    // A new mission is in (the last one torn down): the last stand-in is forgotten, so an NPC of
+    // this mission that the game puts at its old address isn't muted. The restart guards keep it.
+    void ForgetActor();
     // Its AI knowledge, whose alert level is held at ambient (see HitmanCoop's tension detour).
     // Cleared when a scene is cleared, so a later NPC reusing the address is left alone.
     // p_Think: its AI reasoning still runs. It must run for its first moments: never run, its AI

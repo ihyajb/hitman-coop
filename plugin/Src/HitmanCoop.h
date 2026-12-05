@@ -65,7 +65,23 @@ private:
         uint32_t emptySlots = 0;
         uint32_t emptyActive = 0;
         uint32_t groupMisfiled = 0;
+        std::string slowestParts; // what the slowest frame of the window spent its time on
     } m_Perf;
+    // The frame update's parts, timed: the 10-second line names the costliest ones of its slowest
+    // frame (a regular ~145 ms hitch in missions came from somewhere in it).
+    struct FrameParts {
+        double at = 0.0;
+        std::pair<const char*, double> parts[12] {};
+        int count = 0;
+
+        void Start(double p_Now) { at = p_Now; count = 0; }
+        void Mark(const char* p_Name, double p_Now) {
+            if (count < 12)
+                parts[count++] = { p_Name, (p_Now - at) * 1000.0 };
+            at = p_Now;
+        }
+        std::string Costliest() const;
+    } m_Parts;
     // The bug report (CO-OP > About): logs, crash reports, settings and diagnostics in one zip.
     void SaveBugReport(const std::string& p_Diagnostics);
     std::string BugReportResult() const;
@@ -400,6 +416,7 @@ private:
     bool m_Feet = false;
     bool m_ColourBlind = false;
     bool m_MapNoPause = false;
+    bool m_KeepRunning = false; // our own menus don't pause our game during co-op
     bool m_ToastKillFeed = true, m_ToastChallenges = true, m_ToastAlerts = true, m_ToastChat = true;
     float m_ToastSeconds = 8.f;
     float m_OverlayScale = 1.f;
@@ -425,6 +442,13 @@ private:
     std::atomic<bool> m_SoundsSetting { true };
     std::atomic<bool> m_StreamerSetting { false };
     std::atomic<bool> m_MapNoPauseSetting { false };
+    std::atomic<bool> m_KeepRunningSetting { false };
+    // Keep running in menus: the game's pause requests let go of while in co-op ([general]
+    // no_pause_requests, comma-separated; "UI_Menus" is every menu's). Each request name the game
+    // makes is logged once, so a menu that pauses some other way can be found and added.
+    std::vector<std::string> m_NoPauseNames;
+    std::set<std::string> m_PauseNamesSeen;
+    void UpdateKeepRunning(bool p_InCoop);
     std::atomic<bool> m_TargetAssistSetting { false };
     std::atomic<bool> m_FeetSetting { false };
     std::atomic<int> m_SyncQualitySetting { 1 };

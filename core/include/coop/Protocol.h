@@ -27,7 +27,10 @@ constexpr size_t kMaxStringLen = 512;
 constexpr size_t kMaxBricks = 64;
 constexpr size_t kMaxEventJson = 900;
 constexpr uint16_t kMaxNpcsPerSnapshot = 32;
-constexpr uint16_t kMaxAlerts = 160;
+// 6 + 9 bytes an NPC must fit kMaxMessageSize: at 160, a full-level alarm (122 alert NPCs or more)
+// made every MsgAlerts too big to send, and the partner kept the last set it had.
+constexpr uint16_t kMaxAlerts = 120;
+static_assert(6 + 9 * kMaxAlerts <= kMaxMessageSize, "MsgAlerts must fit one message");
 // 4 bytes a bone; HITMAN's human rig has 231.
 constexpr uint16_t kMaxPoseBones = 256;
 

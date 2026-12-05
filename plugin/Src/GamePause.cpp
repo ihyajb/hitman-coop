@@ -150,6 +150,54 @@ namespace {
     }
 }
 
+namespace {
+    // The list as the game keeps it: a TArray of ZString (its inline form included, as Find reads
+    // it), copied out under SEH so a list that isn't what we think costs nothing but the answer.
+    bool CopyRequests(void* p_List, std::vector<std::string>& p_Out) noexcept {
+        __try {
+            const auto* s_List = static_cast<const TArray<ZString>*>(p_List);
+            const size_t s_Count = s_List->size();
+
+            if (s_Count > 64)
+                return false;
+
+            for (size_t i = 0; i < s_Count; ++i) {
+                const ZString& s_Name = (*s_List)[i];
+
+                if (s_Name.size() > 0 && s_Name.size() < 128 && s_Name.c_str())
+                    p_Out.emplace_back(s_Name.c_str(), s_Name.size());
+            }
+
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+}
+
+std::vector<std::string> GamePause::Requests() {
+    std::vector<std::string> s_Out;
+
+    if (Available() && !CopyRequests(g_Requests, s_Out))
+        s_Out.clear();
+
+    return s_Out;
+}
+
+bool GamePause::Release(const std::string& p_Name) {
+    if (!Available())
+        return false;
+
+    const ZString s_Name = ZString(std::string_view(p_Name));
+
+    if (g_Find(g_Requests, &s_Name) < 0)
+        return false;
+
+    Hooks::ZGameLoopManager_ReleasePause->Call(Globals::GameLoopManager, s_Name);
+    return true;
+}
+
 void GamePause::SetPartnerPause(bool p_Paused) { SetHold(c_Ours, sizeof(c_Ours) - 1, p_Paused, g_Holding); }
 
 void GamePause::SetWaitPause(bool p_Paused) { SetHold(c_Wait, sizeof(c_Wait) - 1, p_Paused, g_Waiting); }

@@ -422,6 +422,11 @@ void CrashGuards::SetActor(void* p_Actor) {
     g_Speaker = p_Actor && g_SpeakerOffset ? static_cast<uint8_t*>(p_Actor) + g_SpeakerOffset : nullptr;
 }
 
+void CrashGuards::ForgetActor() {
+    g_Actor = nullptr;
+    g_Speaker = nullptr;
+}
+
 void CrashGuards::SetKnowledge(void* p_Knowledge, bool p_Think) {
     g_Knowledge = p_Knowledge;
 

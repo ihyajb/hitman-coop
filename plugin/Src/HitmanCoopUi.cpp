@@ -1894,6 +1894,12 @@ void HitmanCoop::DrawSettingsTab() {
 
     if (ImGui::CollapsingHeader(ICON_MD_GROUPS " Playing together", ImGuiTreeNodeFlags_DefaultOpen)) {
         s_Changed |= ImGui::Checkbox("Follow the host's mission when I start one at the same location", &m_FollowHost);
+        s_Changed |= ImGui::Checkbox("Keep running in menus (my pause menu and item wheel don't stop my game during co-op)", &m_KeepRunning);
+
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Experimental. While you're in co-op, the game keeps going when you open the pause menu or the\n"
+                              "item wheel, as it does for your partner. Loading screens still stop it. Turn it on in both games.");
+
         s_Changed |= ImGui::Checkbox("Pause together (my partner's pause menu pauses my game)", &m_PauseTogether);
         ImGui::BeginDisabled(!m_PauseTogether);
         s_Changed |= ImGui::Checkbox("...but not when they only look at their map, notebook or phone", &m_MapNoPause);
