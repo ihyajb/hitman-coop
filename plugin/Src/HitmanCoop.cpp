@@ -625,7 +625,7 @@ void HitmanCoop::LoadSettings() {
     // file server GitHub sends release downloads to never answered, and Windows' HTTP always took it.
     // The separate builds (for older game versions) have their own update file, so they never
     // update themselves to the build for another game version.
-    m_UpdateUrl = GetSetting("general", "update_url", "https://raw.githubusercontent.com/JordanRodrigues021/hitman-coop/updates/" + UpdateFileFor(m_GameVersion))
+    m_UpdateUrl = GetSetting("general", "update_url", "https://raw.githubusercontent.com/ihyajb/hitman-coop/updates/" + UpdateFileFor(m_GameVersion))
                       .c_str();
     m_ShowToasts = GetSettingBool("general", "show_notifications", true);
     m_ShowHud = GetSettingBool("general", "show_hud", true);
@@ -1612,7 +1612,7 @@ void HitmanCoop::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
                 CoopLog::Info("update", "the build for another game version is installed: getting the one for " + m_GameVersion);
 
             m_Updater.Start(s_Game, c_ModVersion, m_UpdateUrl,
-                "https://github.com/JordanRodrigues021/hitman-coop/releases/latest/download/" + UpdateFileFor(m_GameVersion), s_Reinstall);
+                "https://github.com/ihyajb/hitman-coop/releases/latest/download/" + UpdateFileFor(m_GameVersion), s_Reinstall);
         }
     }
 

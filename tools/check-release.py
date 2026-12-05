@@ -54,7 +54,7 @@ for f in (rf'HitmanCoop-Setup-{v}.exe', rf'HitmanCoop-{v}.zip'):
 upd = rf'{dist}\update-{v}'
 text = open(os.path.join(upd, 'update.txt'), 'rb').read()
 lines = text.decode('utf-8').split('\n')
-base_ok = 'base https://raw.githubusercontent.com/JordanRodrigues021/hitman-coop/updates/' in lines
+base_ok = 'base https://raw.githubusercontent.com/ihyajb/hitman-coop/updates/' in lines
 ver_ok = f'version {v}' in lines
 print('update.txt: version', ver_ok, '| base is the updates branch', base_ok, '| CR-free', b'\r' not in text)
 ok &= base_ok and ver_ok and b'\r' not in text

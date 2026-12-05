@@ -37,7 +37,7 @@ namespace HitmanCoopSetup
     {
         public const string Version = "0.15.0";
         public const string Author = "Jordan Rodrigues";
-        public const string Website = "https://github.com/JordanRodrigues021/hitman-coop";
+        public const string Website = "https://github.com/ihyajb/hitman-coop";
         public const string Discord = "https://discord.gg/rQeHdpbKUp";
 
         public static string ExePath

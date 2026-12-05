@@ -8,3 +8,6 @@
 *.user
 __pycache__/
 *.pyc
+
+# The update signing key (tools/update-key.ps1): never committed.
+/.signing/
